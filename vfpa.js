@@ -61,7 +61,7 @@
 
   /* ---------------- cliente ---------------- */
   const configurado = CFG.url && !/SEU-PROJETO/.test(CFG.url) && CFG.anonKey && !/COLE_AQUI/.test(CFG.anonKey);
-  const sb = configurado && window.supabase ? window.supabase.createClient(CFG.url, CFG.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } }) : null;
+  const sb = configurado && window.supabase ? window.supabase.createClient(CFG.url, CFG.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce' } }) : null;
   let __pronto; const V = { sb, eu: null, meta: null, pronto: new Promise((r) => { __pronto = r; }) };
   window.VFPA = V;
 
@@ -95,6 +95,16 @@
   #vfpaGate .log{font-size:12px;max-height:180px;overflow:auto;background:#F5F7F6;border-radius:6px;padding:8px;margin-top:10px;white-space:pre-wrap}
   #vfpaUser{position:fixed;right:10px;bottom:10px;z-index:9000;font:12px Montserrat,Arial,sans-serif;background:#0D1C3B;color:#fff;border-radius:16px;padding:6px 12px;opacity:.85;display:flex;gap:10px;align-items:center}
   #vfpaUser button{background:none;border:0;color:#7FE3DA;cursor:pointer;font:inherit;padding:0}
+  #vfpaReg{position:fixed;inset:0;z-index:9998;background:rgba(13,28,59,.55);display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;font-family:Montserrat,Arial,sans-serif}
+  #vfpaReg .rg{background:#fff;border-radius:12px;max-width:900px;width:100%;padding:20px 24px;color:#34404F;font-size:13px}
+  #vfpaReg .rgh{display:flex;justify-content:space-between;align-items:center;font-size:16px;color:#0D1C3B;margin-bottom:6px}
+  #vfpaReg .rgh button{border:1px solid #C9D1CE;background:#fff;border-radius:6px;padding:6px 12px;cursor:pointer;font:inherit;font-size:12px}
+  #vfpaReg h4{margin:16px 0 6px;color:#0D1C3B}
+  #vfpaReg table{width:100%;border-collapse:collapse}
+  #vfpaReg th{background:#0D1C3B;color:#fff;text-align:left;padding:6px 8px;font-weight:600;font-size:12px}
+  #vfpaReg td{border-bottom:1px solid #E8E6E0;padding:6px 8px;vertical-align:top}
+  #vfpaReg small{color:#677284}
+  #vfpaReg .rgs{font-size:12px;color:#677284;margin-top:8px}
   `;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
   let gate = null;
@@ -114,10 +124,24 @@
     return esc(t);
   };
 
+  const DOMINIO = CFG.dominio || 'vulpair.com.br';
+  function telaGoogle(aviso) {
+    tela(`<h1>Entrar</h1><p>Use sua conta Google da Vulp (@${esc(DOMINIO)}).</p>
+      <button id="vfG">Entrar com Google</button>
+      <button type="button" class="link" id="vfX">Entrar com código por e-mail</button><div class="msg"></div>`);
+    if (aviso) msg(aviso, 'bad');
+    gate.querySelector('#vfX').onclick = () => telaEmail();
+    gate.querySelector('#vfG').onclick = async () => {
+      msg('Abrindo o Google…');
+      const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { hd: DOMINIO, prompt: 'select_account' } } });
+      if (error) msg(traduz(error), 'bad');
+    };
+  }
   function telaEmail(pre) {
-    tela(`<h1>Entrar</h1><p>Informe seu e-mail da Vulp. Você recebe um código para entrar.</p>
+    tela(`<h1>Entrar com código</h1><p>Informe seu e-mail da Vulp. Você recebe um código e depois confirma no aplicativo autenticador.</p>
       <form id="vfF"><label>E-mail</label><input id="vfE" type="email" autocomplete="email" required value="${esc(pre || '')}">
-      <button id="vfB">Enviar código</button><div class="msg"></div></form>`);
+      <button id="vfB">Enviar código</button><button type="button" class="link" id="vfGo">Voltar para entrar com Google</button><div class="msg"></div></form>`);
+    gate.querySelector('#vfGo').onclick = () => telaGoogle();
     gate.querySelector('#vfF').onsubmit = async (ev) => {
       ev.preventDefault(); const email = gate.querySelector('#vfE').value.trim().toLowerCase(); const b = gate.querySelector('#vfB'); b.disabled = true; msg('Enviando…');
       const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
@@ -143,6 +167,12 @@
   async function segundoFator() {
     const { data: aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
     if (aal && aal.currentLevel === 'aal2') return entrar();
+    if (aal && (aal.currentAuthenticationMethods || []).some((m) => m.method === 'oauth')) {
+      const { data: u } = await sb.auth.getUser();
+      const em = String((u && u.user && u.user.email) || '').toLowerCase();
+      if (!em.endsWith('@' + DOMINIO)) { await sb.auth.signOut(); return telaGoogle(`Use uma conta @${DOMINIO}.`); }
+      return entrar();
+    }
     const { data: fs, error } = await sb.auth.mfa.listFactors();
     if (error) { tela(`<h1>Erro</h1><div class="msg bad">${traduz(error)}</div>`); return; }
     const totp = (fs && fs.totp || []).find((f) => f.status === 'verified');
@@ -181,9 +211,10 @@
       gate.querySelector('#vfS').onclick = sair; return;
     }
     const chip = document.createElement('div'); chip.id = 'vfpaUser';
-    chip.innerHTML = `<span>${esc(V.eu.nome || V.eu.email)}</span>${V.eu.admin ? '<button data-c="1">Carga</button>' : ''}<button data-s="1">Sair</button>`;
+    chip.innerHTML = `<span>${esc(V.eu.nome || V.eu.email)}</span>${V.eu.admin ? '<button data-r="1">Registro</button><button data-c="1">Carga</button>' : ''}<button data-s="1">Sair</button>`;
     chip.querySelector('[data-s]').onclick = sair;
     const cb = chip.querySelector('[data-c]'); if (cb) cb.onclick = () => { location.hash = 'carga'; location.reload(); };
+    const rb = chip.querySelector('[data-r]'); if (rb) rb.onclick = telaRegistro;
     document.body.appendChild(chip);
     if (V.eu.admin && (location.hash || '').startsWith('#carga')) return telaCarga();
     try { V.meta = await rpc('painel_meta'); }
@@ -196,6 +227,8 @@
       tela('<h1>Painel sem dados</h1><p>A base ainda não foi carregada. Tente mais tarde.</p>'); return;
     }
     fechar();
+    registrar('entrada', '');
+    vigiarAbas();
     __pronto(V.meta);
     window.__vfpaReady = true;
     if (typeof window.__fpaInit === 'function') window.__fpaInit();
@@ -264,12 +297,41 @@
   };
   const downloads = {
     async save({ filename, data }) {
+      registrar('exportou', filename);
       const blob = data instanceof Blob ? data : new Blob([data], { type: /\.csv$/i.test(filename) ? 'text/csv;charset=utf-8' : 'application/octet-stream' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
     },
   };
   window.claude = { use: async (nm) => (nm === 'db' ? { doc: docRef, collection: colRef } : nm === 'user' ? userApi : nm === 'downloads' ? downloads : null) };
+
+  /* ---------------- registro de acessos ---------------- */
+  function registrar(evento, detalhe) { if (sb && V.eu) sb.rpc('registrar', { p_evento: evento, p_detalhe: String(detalhe || '').slice(0, 200) }).then(() => {}, () => {}); }
+  V.registrar = registrar;
+  function vigiarAbas() {
+    const vistas = new Set();
+    document.addEventListener('click', (e) => {
+      const t = e.target.closest && e.target.closest('nav.tabs [data-tab]'); if (!t) return;
+      const k = t.dataset.tab; if (vistas.has(k)) return; vistas.add(k); registrar('aba', (t.textContent || k).trim());
+    }, true);
+  }
+  async function telaRegistro() {
+    let R;
+    try { R = await rpc('acessos_lista', { p_dias: 90 }); } catch (e) { alert('Não foi possível ler o registro: ' + e.message); return; }
+    const dt = (s) => (s ? new Date(s).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');
+    const nome = (em) => String(em || '').split('@')[0].split(/[._-]+/).filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join(' ');
+    const linhasP = (R.pessoas || []).map((p) => `<tr><td>${esc(nome(p.email))}<br><small>${esc(p.email)}</small></td><td>${dt(p.ultimo)}</td><td style="text-align:right">${p.entradas || 0}</td><td style="text-align:right">${p.exportacoes || 0}</td></tr>`).join('');
+    const linhasE = (R.eventos || []).map((x) => `<tr><td>${dt(x.quando)}</td><td>${esc(nome(x.email))}</td><td>${esc(x.evento)}</td><td>${esc(x.detalhe || '')}</td></tr>`).join('');
+    const sem = (R.sem_acesso || []).map((e) => esc(e)).join(', ');
+    const box = document.createElement('div'); box.id = 'vfpaReg';
+    box.innerHTML = `<div class="rg"><div class="rgh"><b>Registro de acessos · últimos 90 dias</b><button data-x="1">Fechar</button></div>
+      <h4>Por pessoa</h4><table><thead><tr><th>Pessoa</th><th>Último acesso</th><th>Entradas</th><th>Exportações</th></tr></thead><tbody>${linhasP || '<tr><td colspan="4">Ninguém entrou ainda.</td></tr>'}</tbody></table>
+      ${sem ? `<p class="rgs">Na lista de acesso e ainda sem entrada: ${sem}</p>` : ''}
+      <h4>Últimos eventos</h4><table><thead><tr><th>Quando</th><th>Pessoa</th><th>O quê</th><th>Detalhe</th></tr></thead><tbody>${linhasE}</tbody></table></div>`;
+    box.querySelector('[data-x]').onclick = () => box.remove();
+    box.addEventListener('click', (e) => { if (e.target === box) box.remove(); });
+    document.body.appendChild(box);
+  }
 
   /* ---------------- tela de carga (admin) ---------------- */
   function telaCarga(aviso) {
@@ -313,8 +375,12 @@
   /* ---------------- início ---------------- */
   async function iniciar() {
     if (!sb) { tela('<h1>Portal não configurado</h1><p>Preencha o endereço e a chave do Supabase no arquivo <b>config.js</b>.</p>'); return; }
+    const qs = new URLSearchParams(location.search + '&' + location.hash.replace(/^#/, ''));
+    const erro = qs.get('error_description');
     const { data } = await sb.auth.getSession();
-    if (!data || !data.session) return telaEmail();
+    if (location.search) history.replaceState(null, '', location.pathname + (location.hash.includes('error') ? '' : location.hash));
+    if (erro) return telaGoogle(/convite|403/i.test(erro) ? 'Este e-mail não tem convite para o painel. Fale com a Controladoria.' : erro);
+    if (!data || !data.session) return telaGoogle();
     return segundoFator();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar); else iniciar();
